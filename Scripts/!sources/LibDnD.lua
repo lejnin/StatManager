@@ -1,10 +1,24 @@
 --------------------------------------------------------------------------------
 -- LibDnD.lua // "Drag&Drop Library" by SLA, version 2011-05-28
---                                   updated version 2024-09-24 by oldodin
+--                                   updated version 2026-09-23 by oldodin
 -- Help, support and updates: 
 -- https://alloder.pro/topic/260-how-to-libdndlua-biblioteka-dragdrop/
 --------------------------------------------------------------------------------
 Global( "DnD", {} )
+
+-- Reapply the saved position without overwriting it when the screen temporarily shrinks.
+local function RestorePosition( ID )
+	local info = DnD.Widgets[ ID ]
+	local place = info.wtMovable:GetPlacementPlain()
+	local saved = info.relative and ConvertPartToPos(info.relative) or info.Initial
+	place.posX, place.posY = saved.posX, saved.posY
+	place.highPosX, place.highPosY = saved.highPosX, saved.highPosY
+	if info.fLockedToParentArea then
+		local min, max = DnD.PrepareLimits( ID, place )
+		DnD.NormalizePlacement( place, min, max )
+	end
+	info.wtMovable:SetPlacementPlain( place )
+end
 
 -- PUBLIC FUNCTIONS --
 function DnD.Init( wtMovable, wtReacting, fUseCfg, fLockedToParentArea, Padding, KbFlag, Cursor, oldParam1, oldParam2 )
@@ -48,24 +62,19 @@ function DnD.Init( wtMovable, wtReacting, fUseCfg, fLockedToParentArea, Padding,
 			newDndInfo.Padding[ i ] = Padding
 		end
 	end
-	local InitialPlace = newDndInfo.wtMovable:GetPlacementPlain()
+	newDndInfo.Initial = wtMovable:GetPlacementPlain()
 	if fUseCfg then
 		local Cfg = GetConfig( newDndInfo.CfgName )
 		if Cfg then
-			local LimitMin, LimitMax = DnD.PrepareLimits( ID, InitialPlace )
-			InitialPlace.posX = Cfg.posX or InitialPlace.posX
-			InitialPlace.posY = Cfg.posY or InitialPlace.posY
-			InitialPlace.highPosX = Cfg.highPosX or InitialPlace.highPosX
-			InitialPlace.highPosY = Cfg.highPosY or InitialPlace.highPosY
-			if newDndInfo.fLockedToParentArea then
-				newDndInfo.wtMovable:SetPlacementPlain( DnD.NormalizePlacement( InitialPlace, LimitMin, LimitMax ) )
-			else
-				newDndInfo.wtMovable:SetPlacementPlain( InitialPlace )
+			-- Migrate positions saved in absolute coordinates before 3.16.
+			if Cfg.posX then
+				Cfg = ConvertPosToPart(Cfg)
+				SetConfig( newDndInfo.CfgName, Cfg )
 			end
+			newDndInfo.relative = Cfg
+			RestorePosition( ID )
 		end
 	end
-	newDndInfo.Initial = { X = InitialPlace.posX, Y = InitialPlace.posY, HX = InitialPlace.highPosX, HY = InitialPlace.highPosY }
-	
 	DnD.Register( wtReacting, true )
 end
 function DnD.Remove( wtWidget, oldParam1 )
@@ -108,17 +117,40 @@ function DnD.UpdatePadding( wtWidget, Padding )
 	end
 end
 
-function DnD.SetDropCallback( wtWidget, aCallback )
+function DnD.SetDropCallback( wtWidget, aCallback, savedPosition )
 	if not DnD.Widgets then return end
 	local ID = DnD.GetWidgetID( wtWidget )
 	if ID then
 		DnD.Widgets[ ID ].OnDrop = aCallback
+		if savedPosition then
+			DnD.Widgets[ ID ].relative = savedPosition
+			RestorePosition( ID )
+		end
 	end
 end
 function DnD.IsDragging()
 	return DnD.Dragging and true or false
 end
 -- FREE BONUS --
+function ConvertPosToPart(aPos)
+	local posConverter = common.GetPosConverterParams()
+
+	return {
+		partX = aPos.posX / posConverter.fullVirtualSizeX,
+		partY = aPos.posY / posConverter.fullVirtualSizeY,
+		partHighX = (aPos.highPosX or 0) / posConverter.fullVirtualSizeX,
+		partHighY = (aPos.highPosY or 0) / posConverter.fullVirtualSizeY
+	}
+end
+function ConvertPartToPos(aPart)
+	local posConverter = common.GetPosConverterParams()
+	return {
+		posX = aPart.partX * posConverter.fullVirtualSizeX,
+		posY = aPart.partY * posConverter.fullVirtualSizeY,
+		highPosX = aPart.partHighX * posConverter.fullVirtualSizeX,
+		highPosY = aPart.partHighY * posConverter.fullVirtualSizeY
+	}
+end
 function GetConfig( name )
 	local cfg = userMods.GetGlobalConfigSection( common.GetAddonName() )
 	if not name then return cfg end
@@ -312,12 +344,12 @@ function DnD.StopDragging( fSuccess )
 	local dndInfo = DnD.Widgets[ DnD.Dragging ]
 	if fSuccess then
 		dndInfo.wtReacting:DNDConfirmDropAttempt()
+		dndInfo.relative = ConvertPosToPart(DnD.Place)
 		if dndInfo.fUseCfg then
-			SetConfig( dndInfo.CfgName, { posX = DnD.Place.posX, posY = DnD.Place.posY, highPosX = DnD.Place.highPosX, highPosY = DnD.Place.highPosY } )
+			SetConfig( dndInfo.CfgName, dndInfo.relative )
 		end
-		dndInfo.Initial = { X = DnD.Place.posX, Y = DnD.Place.posY, HX = DnD.Place.highPosX, HY = DnD.Place.highPosY }
 		if dndInfo.OnDrop then
-			dndInfo.OnDrop( DnD.Place )
+			dndInfo.OnDrop( DnD.Place, dndInfo.relative )
 		end
 	else
 		dndInfo.wtMovable:SetPlacementPlain( DnD.Reset )
@@ -336,15 +368,10 @@ function DnD.OnResolutionChanged()
 	end
 	DnD.OnDragCancelled()
 	DnD.Screen = common.GetPosConverterParams()
+
 	for ID, W in pairs( DnD.Widgets ) do
 		if W.fLockedToParentArea then
-			local InitialPlace = W.wtMovable:GetPlacementPlain()
-			local LimitMin, LimitMax = DnD.PrepareLimits( ID, InitialPlace )
-			InitialPlace.posX = W.Initial.X
-			InitialPlace.posY = W.Initial.Y
-			InitialPlace.highPosX = W.Initial.HX
-			InitialPlace.highPosY = W.Initial.HY
-			W.wtMovable:SetPlacementPlain( DnD.NormalizePlacement( InitialPlace, LimitMin, LimitMax ) )
+			RestorePosition( ID )
 		end
 	end
 end

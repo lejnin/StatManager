@@ -16,8 +16,7 @@ local m_quickLabelEditDesc = GetWdgDesc("QuickLabelEdit")
 ----------------------------------------------------------------------------------------------------
 -- AOPanel support
 
--- userMods.SendEvent was removed in the November 2026 client (test server);
--- common.SendEvent from a user addon goes to user addons.
+-- Allods 18.0 uses common.SendEvent for communication between user addons.
 local SendUserEvent = userMods.SendEvent or common.SendEvent
 
 local IsAOPanelEnabled = true
@@ -72,7 +71,7 @@ end
 -- Quick build buttons (draggable on-screen buttons that load a single build)
 -- build.quickId (number) - stable id of the build, assigned on first pin, never reused
 -- pins follow the addon storage mode (/statsaveglobal, /statsaveavatar): global or per character config "QuickButtons"
--- pin: quickId -> { pinned = true, label, posX, posY, highPosX, highPosY }
+-- pin: quickId -> { pinned = true, label, relative, posX, posY, highPosX, highPosY }
 
 local m_quickButtons = {} -- quickId -> widget
 local m_quickButtonsHidden = false
@@ -155,30 +154,27 @@ function CreateQuickButton(aBuild)
 	local wdg = mainForm:CreateChildByDesc(m_quickBtnDesc)
 	wdg:SetName(QUICK_BTN_PREFIX..aBuild.quickId)
 	UpdateQuickButtonLabel(wdg, aBuild)
-	local place = wdg:GetPlacementPlain()
-	if pin.posX then
-		place.posX = pin.posX
-		place.posY = pin.posY
-		place.highPosX = pin.highPosX or place.highPosX
-		place.highPosY = pin.highPosY or place.highPosY
-	else
-		-- default position: under the main button, stacked by count
+	if not pin.relative then
+		-- Unpositioned buttons stack under the main button.
+		local place = wdg:GetPlacementPlain()
 		place.posX = 0
 		place.posY = 34 * (GetTableSize(m_quickButtons) + 1)
+		wdg:SetPlacementPlain(place)
 	end
-	wdg:SetPlacementPlain(place)
 	-- position is stored in the pin (not in LibDnD config), so it is removed together with the pin
 	DnD.Init(wdg, wdg, false)
-	DnD.SetDropCallback(wdg, function(aPlace)
+	DnD.SetDropCallback(wdg, function(aPlace, relative)
 		local currPin = m_pins[aBuild.quickId]
 		if currPin then
+			currPin.relative = relative
+			-- Keep the absolute coordinates readable by earlier versions.
 			currPin.posX = aPlace.posX
 			currPin.posY = aPlace.posY
 			currPin.highPosX = aPlace.highPosX
 			currPin.highPosY = aPlace.highPosY
 			SavePins()
 		end
-	end)
+	end, pin.relative)
 	m_quickButtons[aBuild.quickId] = wdg
 	wdg:Show(not m_quickButtonsHidden)
 end
@@ -252,9 +248,13 @@ function CreateAllQuickButtons()
 	LoadPins()
 	-- drop pins of builds deleted on another character
 	local changed = false
-	for quickId in pairs(m_pins) do
+	for quickId, pin in pairs(m_pins) do
 		if not FindBuildByQuickId(quickId) then
 			m_pins[quickId] = nil
+			changed = true
+		elseif not pin.relative and pin.posX and pin.posY then
+			-- Quick buttons use the selected build storage, separate from LibDnD's global config.
+			pin.relative = ConvertPosToPart(pin)
 			changed = true
 		end
 	end
@@ -480,8 +480,8 @@ function CreateSubMenu(ClassName)
 		if type(v) == "table" then
 			local build = v
 			if ClassName == nil or GetBuildClassKey(v) == ClassName then
-				local MenuName = v.name 
-				
+				local MenuName = v.name
+
 				local buildSubMenu = {
 					{ name = Localization["rename"],
 						onActivate = function() onRenameBuild( build ) end },
@@ -518,7 +518,7 @@ function onShowList( params )
 	m_currentMenu = nil
 	if not ClassMenu or not ClassMenu:IsValid() then
 		local menu = {}
-		
+
 		if ListInClassMode then
 			for _, classKey in ipairs( GetBuildClasses() ) do
 				local SubMenus = CreateSubMenu(classKey)
