@@ -16,13 +16,17 @@ local m_quickLabelEditDesc = GetWdgDesc("QuickLabelEdit")
 ----------------------------------------------------------------------------------------------------
 -- AOPanel support
 
+-- userMods.SendEvent was removed in the November 2026 client (test server);
+-- common.SendEvent from a user addon goes to user addons.
+local SendUserEvent = userMods.SendEvent or common.SendEvent
+
 local IsAOPanelEnabled = true
 local IsBtnInAOPanelNow = false
 function onAOPanelStart( params )
 	if IsAOPanelEnabled then
 		local SetVal = { val = userMods.ToWString( ListInClassMode and "Sc" or "S" ) }
 		local params = { header = SetVal, ptype = "button", size = 32 }
-		userMods.SendEvent( "AOPANEL_SEND_ADDON",
+		SendUserEvent( "AOPANEL_SEND_ADDON",
 			{ name = common.GetAddonName(), sysName = common.GetAddonName(), param = params } )
 
 		ListButton:Show( false )
@@ -42,7 +46,7 @@ end
 function onAOPanelRightClick( params )
 	if params.sender == common.GetAddonName() then
 		local SetVal = { val = userMods.ToWString( ListInClassMode and "S" or "Sc" )}
-		userMods.SendEvent( "AOPANEL_UPDATE_ADDON", { sysName = common.GetAddonName(), header = SetVal } )
+		SendUserEvent( "AOPANEL_UPDATE_ADDON", { sysName = common.GetAddonName(), header = SetVal } )
 		ListInClassMode = not ListInClassMode
 		userMods.SetAvatarConfigSection( "LastListMode", {value = ListInClassMode} )
 		HideMainMenu()
